@@ -1,7 +1,7 @@
 # EasyMedia
 
 Quake-style drop-down file launcher for Windows. Press the open key
-(by default the key left of `1`; any key or key combo can be chosen) and a retro,
+(by default the key left of `1` - any key or key combo can be chosen) and a retro,
 keyboard-only file browser slides down from the top of the screen.
 Enter on a video or game exe launches it with its Windows default association and
 closes the panel.
