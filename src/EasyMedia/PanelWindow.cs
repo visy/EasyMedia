@@ -288,7 +288,7 @@ public sealed class PanelWindow : Window
         _view.Header = _capturing ? $"PRESS THE KEY OR KEY COMBO THAT SHOULD OPEN EASYMEDIA   (ESC keeps {_cfg.Hotkey.Name()})"
             : _searching ? SearchHeader()
             : _picking is not null ? choose + (_browser.CurrentPath == PickPath ? "" : ": " + _browser.CurrentPath!.TrimEnd('\\') + "\\")
-            : setup ? "SETUP - folders shown on the top list (F1 opens this any time)"
+            : setup ? $"SETUP  v{Version} - F1 opens this any time"
             : null;
         _view.Hint = _searching ? "type to search   ENTER open   → go to folder   BKSP erase   ESC back"
             : _picking is not null ? "ENTER open   SPACE choose highlighted folder   BKSP back   ESC cancel"
@@ -353,6 +353,8 @@ public sealed class PanelWindow : Window
     // ---- setup ----
 
     const string PickPath = ":pick";
+
+    static readonly string Version = typeof(PanelWindow).Assembly.GetName().Version?.ToString(3) ?? "";
 
     // Choosing a folder to add: false = media, true = games, null = not choosing.
     bool? _picking;
@@ -422,6 +424,20 @@ public sealed class PanelWindow : Window
             case Setup.Steam:
                 _cfg.ShowSteam = !_cfg.ShowSteam;
                 _cfg.Save();
+                _browser.Refresh();
+                AfterListing();
+                break;
+            case Setup.Startup:
+                _cfg.Autostart = !_cfg.Autostart;
+                _cfg.Save();
+                Autostart.Set(_cfg.Autostart);
+                _browser.Refresh();
+                AfterListing();
+                break;
+            case Setup.PotPlayer:
+                Setup.SetPotPlayer(_cfg, !Setup.TunesPotPlayer(_cfg));
+                _cfg.Save();
+                PotPlayerTweaks.Apply(_cfg);
                 _browser.Refresh();
                 AfterListing();
                 break;

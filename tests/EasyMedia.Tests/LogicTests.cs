@@ -864,7 +864,8 @@ public class SetupTests
         Assert.Equal(new[]
         {
             "OPEN KEY  F8", @"MEDIA  D:\films", @"MEDIA  X:\", "+ add media folder",
-            @"GAMES  D:\games", "+ add games folder", "[x] show Steam games", "DONE",
+            @"GAMES  D:\games", "+ add games folder", "[x] show Steam games", "[x] start with Windows",
+            "[x] set up PotPlayer: fullscreen, one window, one file, no start messages", "DONE",
         }, labels);
         Assert.Equal(Setup.Rows(cfg, "F8").Count, Setup.Rows(cfg, "F8").Select(r => r.Name).Distinct().Count());
 
@@ -878,6 +879,11 @@ public class SetupTests
         Assert.Equal(new[] { @"D:\films" }, cfg.GameRoots);
 
         cfg.ShowSteam = false;
+        Setup.SetPotPlayer(cfg, false);
+        Assert.False(cfg.PlayerFullscreen || cfg.PotPlayerHideMessages || cfg.PotPlayerSingleInstance || cfg.PotPlayerSingleFile);
+        Assert.False(Setup.TunesPotPlayer(cfg));
+        Setup.SetPotPlayer(cfg, true);
+        Assert.True(cfg.PotPlayerSingleFile && Setup.TunesPotPlayer(cfg));
         Assert.Contains("[ ] show Steam games", Setup.Rows(cfg, "F8").Select(r => r.Label));
     }
 

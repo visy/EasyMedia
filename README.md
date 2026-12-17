@@ -21,6 +21,23 @@ Full-quality video: [docs/demo.mp4](docs/demo.mp4)
 - `/` searches the whole library; `RECENT` lists what was launched last.
 - PotPlayer starts fullscreen, single instance, single file, without the start OSD.
 
+## Install
+
+Download a zip from [Releases](https://github.com/visy/EasyMedia/releases), unpack it anywhere
+and run `easymedia.exe`. The first start opens the setup screen.
+
+- `easymedia-…-win-x64.zip` needs the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0).
+- `easymedia-…-win-x64-standalone.zip` needs nothing installed.
+
+Windows 10 or 11, 64-bit. Optional, found automatically when present:
+
+- `ffprobe` (part of FFmpeg) on `PATH` or next to the exe: runtime, picture and subtitle
+  columns. Without it those columns stay empty.
+- [PotPlayer](https://potplayer.daum.net/) as the video player: playback position, resume,
+  watched-to-the-end detection, next episode, fullscreen start. Other players just get the
+  file opened.
+- `musqld.exe` (included in the zips): search index and probe cache in a database.
+
 ## Keys
 
 | Key | Action |
@@ -44,7 +61,8 @@ Full-quality video: [docs/demo.mp4](docs/demo.mp4)
 The first start opens the setup screen and asks for the key or key combo that opens the
 panel (Esc keeps the default). There you add media folders and games folders by browsing
 to them (Space chooses the highlighted folder), remove them with Del, and switch the
-Steam list on or off. F1 opens the same screen any time. Everything is stored in
+Steam list, starting with Windows and the PotPlayer adjustments on or off. F1 opens the
+same screen any time. Everything is stored in
 `easymedia.json`.
 
 ## Index and cache
@@ -70,5 +88,13 @@ dotnet publish src/EasyMedia -c Release -r win-x64 --self-contained false -p:Pub
 dist\easymedia.exe
 ```
 
-Settings (roots, font, colours, height, player list) live in `easymedia.json` next
+`build-release.ps1` runs the tests and builds both release zips into `release\`, fetching the
+pinned musqld release. Pushing a `v*` tag makes GitHub Actions publish them as a release.
+
+Settings (folders, key, font, colours, height, player list) live in `easymedia.json` next
 to the exe, created on first run. `easymedia.exe --uninstall` removes the autostart entry.
+
+## License
+
+[WTFPL](LICENSE). The release zips include `musqld.exe` from
+[musql](https://github.com/samyfodil/musql), Apache-2.0, licence in `musqld-LICENSE.txt`.

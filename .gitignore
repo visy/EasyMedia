@@ -5,5 +5,6 @@ dist/
 .vs/
 *.user
 tools/
+release/
 *.musq
 *.musq.*

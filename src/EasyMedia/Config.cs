@@ -133,6 +133,8 @@ public static class Setup
     public const string Steam = Prefix + "steam";
     public const string Done = Prefix + "done";
     public const string Key = Prefix + "key";
+    public const string Startup = Prefix + "startup";
+    public const string PotPlayer = Prefix + "potplayer";
     public const string Remove = Prefix + "rm:";
 
     static string Trim(string p) => p.Length > 3 ? p.TrimEnd('\\') : p;
@@ -153,9 +155,21 @@ public static class Setup
         rows.Add(new Entry("+ games", AddGames, EntryKind.Folder, 0, Label: "+ add games folder", Detail: ""));
         rows.Add(new Entry("steam", Steam, EntryKind.File, 0,
             Label: (cfg.ShowSteam ? "[x]" : "[ ]") + " show Steam games", Detail: "ENTER toggles"));
+        rows.Add(new Entry("startup", Startup, EntryKind.File, 0,
+            Label: (cfg.Autostart ? "[x]" : "[ ]") + " start with Windows", Detail: "ENTER toggles"));
+        rows.Add(new Entry("potplayer", PotPlayer, EntryKind.File, 0,
+            Label: (TunesPotPlayer(cfg) ? "[x]" : "[ ]") + " set up PotPlayer: fullscreen, one window, one file, no start messages",
+            Detail: "ENTER toggles"));
         rows.Add(new Entry("done", Done, EntryKind.Folder, 0, Label: "DONE", Detail: ""));
         return rows;
     }
+
+    public static bool TunesPotPlayer(Config cfg) =>
+        cfg.PlayerFullscreen || cfg.PotPlayerHideMessages || cfg.PotPlayerSingleInstance || cfg.PotPlayerSingleFile;
+
+    /// <summary>Switches every PotPlayer adjustment on or off together.</summary>
+    public static void SetPotPlayer(Config cfg, bool on) =>
+        cfg.PlayerFullscreen = cfg.PotPlayerHideMessages = cfg.PotPlayerSingleInstance = cfg.PotPlayerSingleFile = on;
 
     /// <summary>Adds a folder as a media or games folder; one already listed changes its kind. False when nothing changed.</summary>
     public static bool Add(Config cfg, string path, bool games)
