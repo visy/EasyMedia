@@ -29,7 +29,7 @@ Full-quality video: [docs/demo.mp4](docs/demo.mp4)
 | F1 | setup: open key, media folders, games folders, Steam on/off |
 | Up / Down, PgUp / PgDn, Home / End | move |
 | Enter | open folder or launch file |
-| Right | open folder |
+| Right | open folder; on a continue, recent or search row: go to the file's folder |
 | Backspace / Left | parent folder |
 | letters / digits | jump to item by prefix |
 | `/` | search everything |

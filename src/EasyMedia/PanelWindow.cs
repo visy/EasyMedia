@@ -290,10 +290,10 @@ public sealed class PanelWindow : Window
             : _picking is not null ? choose + (_browser.CurrentPath == PickPath ? "" : ": " + _browser.CurrentPath!.TrimEnd('\\') + "\\")
             : setup ? "SETUP - folders shown on the top list (F1 opens this any time)"
             : null;
-        _view.Hint = _searching ? "type to search   ENTER open   BKSP erase   ESC back"
+        _view.Hint = _searching ? "type to search   ENTER open   → go to folder   BKSP erase   ESC back"
             : _picking is not null ? "ENTER open   SPACE choose highlighted folder   BKSP back   ESC cancel"
             : setup ? "ENTER select   DEL remove folder   BKSP back   ESC close"
-            : "ENTER open  BKSP back  / search  SPACE seen  TAB sort  DEL delete  F1 setup  ESC close";
+            : "ENTER open  → folder  BKSP back  / search  SPACE seen  TAB sort  DEL delete  F1 setup  ESC close";
 
         string? path = _browser.CurrentPath;
         var drives = Browser.IsVirtual(path) || path is null ? _cfg.Roots : new List<string> { path };
@@ -502,7 +502,17 @@ public sealed class PanelWindow : Window
                 RunBusy(() => _browser.Open(sel.FullPath));
                 return;
         }
-        if (!launch) return;
+        if (!launch)
+        {
+            // Right on a file listed away from home (continue rows, recent, search): go to its folder.
+            if ((_browser.CurrentPath is null || Browser.IsVirtual(_browser.CurrentPath))
+                && Path.IsPathRooted(sel.FullPath) && Path.GetDirectoryName(sel.FullPath) is { } dir)
+            {
+                if (_searching) EndSearch(restore: false);
+                RunBusy(() => _browser.Open(dir, Path.GetFileName(sel.FullPath)));
+            }
+            return;
+        }
 
         if (Launch(sel)) HidePanel();
     }
