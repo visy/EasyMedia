@@ -841,7 +841,7 @@ internal sealed class PanelView : FrameworkElement
     /// Right-hand column. Videos: subtitle languages, picture, runtime (or position / runtime for
     /// the one being watched) and size. Folders: watched / total. Games: the program they start.
     /// </summary>
-    string RightColumn(Entry e, SeenStatus seen)
+    string RightColumn(Entry e, SeenStatus seen, int subsWidth, int positionWidth)
     {
         if (e.Detail is not null) return e.Detail;
         if (e.Kind == EntryKind.Folder)
@@ -852,19 +852,47 @@ internal sealed class PanelView : FrameworkElement
         }
         if (e.Kind is EntryKind.Parent or EntryKind.Game or EntryKind.Steam) return "";
 
-        string size = SizeText.Format(e.Size).PadLeft(6);
-        if (e.Kind != EntryKind.Video) return size;
+        string size = SizeText.Format(e.Size);
+        if (e.Kind != EntryKind.Video) return size.PadLeft(RightColumns.SizeWidth);
 
         _cache.TryGet(e, out var info);
+        string runtime = info is { Seconds: > 0 } ? Runtime.Format(info.Seconds) : "";
+        string position = Position(e, seen);
+        if (position.Length > 0 && runtime.Length == 0
+            && _watch.Get(EpisodeParser.Of(e).Series) is { Duration: > 0 } mark)
+            runtime = Runtime.Format(mark.Duration);
+
+        return RightColumns.Format(SubsTag(e, info), info?.Video ?? "", position, runtime, size, subsWidth, positionWidth);
+    }
+
+    static string SubsTag(Entry e, MediaInfo? info)
+    {
         IEnumerable<string> langs = e.Subs ?? (IEnumerable<string>)Array.Empty<string>();
         if (info is not null) langs = langs.Concat(info.Subs);
-        string tag = SubLang.Tag(langs);
+        return SubLang.Tag(langs);
+    }
 
-        string runtime = info is { Seconds: > 0 } ? Runtime.Format(info.Seconds) : "";
-        if (seen == SeenStatus.Current && _watch.Get(EpisodeParser.Of(e).Series) is { Position: > 30 } mark)
-            runtime = Runtime.Format(mark.Position) + " / " + (runtime.Length > 0 ? runtime : Runtime.Format(mark.Duration));
+    /// <summary>"12m 22s /" for the episode being watched, otherwise empty.</summary>
+    string Position(Entry e, SeenStatus seen) =>
+        seen == SeenStatus.Current && _watch.Get(EpisodeParser.Of(e).Series) is { Position: > 30 } mark
+            ? Runtime.Format(mark.Position) + " /"
+            : "";
 
-        return (tag.Length > 0 ? tag + " " : "") + (info?.Video ?? "").PadRight(11) + runtime.PadLeft(10) + " " + size;
+    /// <summary>
+    /// Widths of the two columns that are not always present, taken over the whole list so that
+    /// every row puts subtitles, picture, runtime and size at the same place.
+    /// </summary>
+    (int Subs, int Position) ColumnWidths(IReadOnlyList<Entry> entries)
+    {
+        int subs = 0, position = 0;
+        foreach (var e in entries)
+        {
+            if (e.Kind != EntryKind.Video || e.Detail is not null) continue;
+            _cache.TryGet(e, out var info);
+            subs = Math.Max(subs, SubsTag(e, info).Length);
+            position = Math.Max(position, Position(e, _watch.Status(EpisodeParser.Of(e))).Length);
+        }
+        return (subs, position);
     }
 
     /// <summary>Draws the whole string on one line, scaling the font down if it is wider than the space.</summary>
@@ -911,6 +939,7 @@ internal sealed class PanelView : FrameworkElement
             DrawFitted(dc, Header ?? _browser.Title, _barText, x, 0, w - pad - counter.Width - gap - x, rowH);
 
         // Rows.
+        var (subsWidth, positionWidth) = ColumnWidths(entries);
         for (int i = 0; i < rows && _top + i < entries.Count; i++)
         {
             var e = entries[_top + i];
@@ -929,7 +958,7 @@ internal sealed class PanelView : FrameworkElement
             };
 
             string name = e.Label ?? (e.Kind is EntryKind.Folder or EntryKind.Game ? "[" + e.Name + "]" : e.Name);
-            string right = RightColumn(e, seen);
+            string right = RightColumn(e, seen, subsWidth, positionWidth).TrimStart(); // right-aligned, so the columns stay put
             var sizeText = right.Length > 0 ? Text(right, brush, _cfg.FontSize) : null;
 
             double nameW = Text(name, brush, _cfg.FontSize).WidthIncludingTrailingWhitespace;

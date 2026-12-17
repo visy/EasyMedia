@@ -110,6 +110,24 @@ public static class SubLang
     }
 }
 
+/// <summary>
+/// Lays out a video row's right-hand cells in fixed character columns (the font is monospaced):
+/// subtitles, picture, position, runtime, size. The result always has the same length for the
+/// same widths, so drawn right-aligned every cell lands at the same place on every row.
+/// </summary>
+public static class RightColumns
+{
+    public const int PictureWidth = 10, RuntimeWidth = 10, SizeWidth = 6;
+
+    public static string Format(string subs, string picture, string position, string runtime, string size,
+        int subsWidth, int positionWidth) =>
+        (subsWidth > 0 ? subs.PadRight(subsWidth) + " " : "")
+        + picture.PadRight(PictureWidth) + " "
+        + (positionWidth > 0 ? position.PadLeft(positionWidth) + " " : "")
+        + runtime.PadLeft(RuntimeWidth) + " "
+        + size.PadLeft(SizeWidth);
+}
+
 /// <summary>Finds separate subtitle files that belong to a video.</summary>
 public static class Sidecars
 {

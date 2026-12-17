@@ -160,8 +160,12 @@ public class NameFitterTests
         Assert.Equal((1.0, true), NameFitter.Fit(300, 80, 1000, 20));
 
     [Fact]
-    public void Name_that_fits_only_without_size_column_hides_it() =>
-        Assert.Equal((1.0, false), NameFitter.Fit(950, 80, 1000, 20));
+    public void Name_that_fits_only_without_size_column_shrinks_to_keep_it()
+    {
+        var (scale, showSize) = NameFitter.Fit(950, 80, 1000, 20);
+        Assert.Equal(900.0 / 950, scale, 6);
+        Assert.True(showSize);
+    }
 
     [Fact]
     public void Name_wider_than_row_is_scaled_to_fit_never_cut()
@@ -919,5 +923,52 @@ public class KeyComboTests
 
         Assert.Equal("Ctrl+Shift+Win+HOME", cfg.Hotkey.Name((_, _) => "HOME"));
         Assert.Equal("Alt+key 0x7F", new KeyCombo(0x7F, Alt: true).Name((_, _) => null));
+    }
+}
+
+public class RightColumnsTests
+{
+    [Fact]
+    public void Every_cell_starts_or_ends_at_the_same_place_on_every_row()
+    {
+        string a = RightColumns.Format("[EN,FI]", "1080p HEVC", "12m 22s /", "47m 05s", "1.5G", 10, 9);
+        string b = RightColumns.Format("", "4K AV1", "", "1h 58m 17s", "22.4G", 10, 9);
+        string c = RightColumns.Format("[EN,FI,SV]", "", "", "", "358M", 10, 9);
+
+        Assert.Equal("[EN,FI]    1080p HEVC 12m 22s /    47m 05s   1.5G", a);
+        Assert.Equal("           4K AV1               1h 58m 17s  22.4G", b);
+        Assert.Equal(a.Length, b.Length);
+        Assert.Equal(a.Length, c.Length);
+        Assert.Equal(a.IndexOf("1080p"), b.IndexOf("4K"));          // picture starts together
+        Assert.Equal(a.IndexOf("05s") + 3, b.IndexOf("17s") + 3);   // runtime ends together
+        Assert.EndsWith("  358M", c);
+    }
+
+    [Fact]
+    public void Columns_nobody_uses_take_no_room()
+    {
+        string a = RightColumns.Format("", "720p H264", "", "1h 28m 50s", "1.1G", 0, 0);
+        Assert.Equal("720p H264  1h 28m 50s   1.1G", a);
+    }
+}
+
+public class NameFitterColumnTests
+{
+    [Fact]
+    public void Slightly_long_name_shrinks_to_keep_the_columns()
+    {
+        var (scale, show) = NameFitter.Fit(nameWidth: 800, sizeWidth: 300, rowWidth: 1000, gap: 20);
+        Assert.True(show);
+        Assert.Equal(680.0 / 800, scale, 6);
+    }
+
+    [Fact]
+    public void Very_long_name_takes_the_whole_row_instead()
+    {
+        var (scale, show) = NameFitter.Fit(nameWidth: 1500, sizeWidth: 300, rowWidth: 1000, gap: 20);
+        Assert.False(show);
+        Assert.Equal(1000.0 / 1500, scale, 6);
+
+        Assert.Equal((1.0, false), NameFitter.Fit(nameWidth: 1200, sizeWidth: 0, rowWidth: 1200, gap: 20));
     }
 }
