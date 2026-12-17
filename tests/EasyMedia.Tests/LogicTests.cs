@@ -882,6 +882,23 @@ public class SetupTests
     }
 
     [Fact]
+    public void Top_returns_to_the_top_list_from_a_folder()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "easymedia-top-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "a", "b"));
+        try
+        {
+            var b = new Browser(new[] { dir });
+            b.Open(Path.Combine(dir, "a", "b"));
+            Assert.NotNull(b.CurrentPath);
+            b.Top();
+            Assert.Null(b.CurrentPath);
+            Assert.Single(b.Entries);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void Top_list_follows_changed_roots()
     {
         var b = new Browser(Array.Empty<string>());

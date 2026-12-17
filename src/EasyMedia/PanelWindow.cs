@@ -292,8 +292,9 @@ public sealed class PanelWindow : Window
             : null;
         _view.Hint = _searching ? "type to search   ENTER open   → go to folder   BKSP erase   ESC back"
             : _picking is not null ? "ENTER open   SPACE choose highlighted folder   BKSP back   ESC cancel"
-            : setup ? "ENTER select   DEL remove folder   BKSP back   ESC close"
-            : "ENTER open  → folder  BKSP back  / search  SPACE seen  TAB sort  DEL delete  F1 setup  ESC close";
+            : setup ? "ENTER select   DEL remove folder   BKSP back   ESC top"
+            : "ENTER open  → folder  BKSP back  / search  SPACE seen  TAB sort  DEL delete  F1 setup  ESC "
+              + (_browser.CurrentPath is null ? "close" : "top");
 
         string? path = _browser.CurrentPath;
         var drives = Browser.IsVirtual(path) || path is null ? _cfg.Roots : new List<string> { path };
@@ -650,6 +651,7 @@ public sealed class PanelWindow : Window
         {
             if (_searching) EndSearch(restore: true);
             else if (_picking is not null) OpenSetup(_picking == true ? "+ games" : "+ media");
+            else if (_browser.CurrentPath is not null) RunBusy(_browser.Top); // Esc closes only from the top list
             else HidePanel();
             e.Handled = true;
             return;

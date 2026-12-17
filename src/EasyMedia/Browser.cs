@@ -103,6 +103,9 @@ public sealed class Browser
         }
     }
 
+    /// <summary>Back to the top list from anywhere.</summary>
+    public void Top() => Load(null, null);
+
     public void Up()
     {
         if (CurrentPath is null) return;

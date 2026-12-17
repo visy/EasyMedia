@@ -25,7 +25,8 @@ Full-quality video: [docs/demo.mp4](docs/demo.mp4)
 
 | Key | Action |
 |-----|--------|
-| open key / Esc | close |
+| open key | close |
+| Esc | back to the top list; on the top list: close |
 | F1 | setup: open key, media folders, games folders, Steam on/off |
 | Up / Down, PgUp / PgDn, Home / End | move |
 | Enter | open folder or launch file |
