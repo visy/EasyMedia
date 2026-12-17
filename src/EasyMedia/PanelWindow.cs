@@ -6,28 +6,55 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace EasyMedia;
 
 public sealed class PanelWindow : Window
 {
+    const string SearchPath = ":search";
+
     readonly Config _cfg;
     readonly Browser _browser;
     readonly PanelView _view;
     readonly HashSet<string> _players;
     readonly IntPtr _hwnd;
     readonly TranslateTransform _slide = new();
+    readonly MediaCache _cache;
+    readonly MediaProber _prober;
+    readonly WatchState _watch;
+    readonly LibraryIndex _index;
+    readonly Musql? _db;
+    readonly Shelf _shelf;
+    readonly RecentStore _recent;
+    readonly DispatcherTimer _playTimer;
     bool _open, _busy;
     DateTime _openedAt;
     string _prefix = "";
     DateTime _prefixAt;
+
+    // Search mode: typing edits the query, the list shows matches from the whole library.
+    bool _searching;
+    string _query = "";
+    string? _beforeSearchPath, _beforeSearchName;
+
+    // Delete waits for a Y.
+    Entry? _confirmDelete;
+
+    // Playback being followed in PotPlayer.
+    Entry? _playing;
+    DateTime _playStart;
+    double _lastPos, _lastTotal;
 
     public PanelWindow(Config cfg, Browser browser)
     {
         _cfg = cfg;
         _browser = browser;
 
-        _players = new HashSet<string>(cfg.PlayerExes, StringComparer.OrdinalIgnoreCase);
+        _players = new HashSet<string>(cfg.PlayerExes, StringComparer.OrdinalIgnoreCase)
+        {
+            "PotPlayerMini64.exe", "PotPlayer64.exe", "PotPlayerMini.exe", "PotPlayer.exe",
+        };
         foreach (var ext in new[] { ".mkv", ".mp4", ".avi" })
             if (Native.AssociatedExe(ext) is { } exe) _players.Add(exe);
 
@@ -36,6 +63,29 @@ public sealed class PanelWindow : Window
         ShowInTaskbar = false;
         Topmost = true;
         WindowStartupLocation = WindowStartupLocation.Manual;
+
+        _watch = new WatchState(Path.Combine(Config.Dir, "easymedia-seen.json"));
+        _recent = new RecentStore(Path.Combine(Config.Dir, "easymedia-recent.json"));
+        _db = Musql.Start(
+            Path.IsPathRooted(cfg.Musqld) ? cfg.Musqld : Path.Combine(Config.Dir, cfg.Musqld),
+            Path.Combine(Config.Dir, "easymedia.musq"));
+        var store = MusqlStore.TryOpen(_db);
+        _index = new LibraryIndex(store);
+        _shelf = new Shelf(_watch, _index);
+        _cache = new MediaCache(Path.Combine(Config.Dir, "easymedia-cache.json"), store);
+        _prober = new MediaProber(_cache, MediaProber.Find(cfg.Ffprobe), Repaint);
+
+        browser.Preferred = _watch.PreferredIndex;
+        browser.VirtualLister = ListVirtual;
+        browser.GameFolder = GameEntry;
+        browser.ProgramsOnly = IsGameRoot;
+        _cache.HashOf = _index.HashOf;
+        browser.RootExtras = () => (_shelf.ContinueRows(), new List<Entry>
+        {
+            new("STEAM", ":steam", EntryKind.Folder, 0),
+            new("RECENT", ":recent", EntryKind.Folder, 0),
+        });
+
         // The window itself stays put and is transparent; only its content slides. Moving the
         // content is composited on the render thread, moving the window each frame is not.
         AllowsTransparency = true;
@@ -45,7 +95,7 @@ public sealed class PanelWindow : Window
         {
             Background = PanelView.Brush(cfg.Background),
             RenderTransform = _slide,
-            Child = _view = new PanelView(cfg, browser),
+            Child = _view = new PanelView(cfg, browser, _cache, _watch, _shelf),
         };
         Place();
 
@@ -55,6 +105,78 @@ public sealed class PanelWindow : Window
             // Ignore the focus shuffle while the panel is still grabbing the foreground.
             if ((DateTime.UtcNow - _openedAt).TotalMilliseconds > 400) HidePanel();
         };
+
+        _playTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _playTimer.Tick += (_, _) => TrackPlayback();
+
+        RebuildIndex();
+        // The root list was built before the hooks above existed.
+        RunBusy(_browser.Refresh);
+    }
+
+    /// <summary>Saves state and stops the database server; called when the app exits.</summary>
+    public void Shutdown()
+    {
+        _watch.Save();
+        _cache.Save();
+        _db?.Dispose();
+    }
+
+    void Repaint() => Dispatcher.BeginInvoke(() => _view.InvalidateVisual());
+
+    bool IsGameRoot(string path) => _cfg.GameRoots.Any(r =>
+        path.Equals(r.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith(r.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+
+    Entry? GameEntry(string parent, string dir, long changed) =>
+        IsGameRoot(parent) && GameFinder.Find(dir) is { } exe
+            ? new Entry(Path.GetFileName(dir), dir, EntryKind.Game, 0, changed, Target: exe, Detail: Path.GetFileName(exe))
+            : null;
+
+    DateTime _rehashedAt;
+
+    /// <summary>
+    /// Scans every configured root into the index. Video contents are fingerprinted again at
+    /// startup and every few hours; in between only files whose size or date changed are read.
+    /// Afterwards every video not probed yet is queued, so the whole library is cached up front.
+    /// </summary>
+    void RebuildIndex()
+    {
+        bool rehash = (DateTime.UtcNow - _rehashedAt).TotalHours > 6;
+        if (rehash) _rehashedAt = DateTime.UtcNow;
+        var roots = _cfg.Roots.Select(r => IsGameRoot(r.TrimEnd('\\'))
+            ? new IndexRoot(r, _cfg.GameIndexDepth <= 0 ? int.MaxValue : _cfg.GameIndexDepth, AllFiles: false)
+            : new IndexRoot(r, int.MaxValue, AllFiles: true)).ToList();
+        _index.Rebuild(roots, rehash, () =>
+        {
+            _prober.Backlog(_index.Videos.Select(i => new Entry(i.Name, i.Path, EntryKind.Video, i.Size, i.MTicks)));
+            Repaint();
+        });
+    }
+
+    List<Entry> ListVirtual(string path) => path switch
+    {
+        ":steam" => SteamLibrary.Games(_cfg.SteamLibraries, _cfg.SteamAutoDetect),
+        ":recent" => _recent.Entries(),
+        SearchPath => SearchResults(),
+        _ => new(),
+    };
+
+    List<Entry> SearchResults()
+    {
+        var list = new List<Entry>();
+        foreach (var i in _index.Search(_query, 200))
+        {
+            // Shown with its folder so equal names in different places can be told apart.
+            string where = i.Path.Length > 3 && i.Path[1] == ':' ? i.Path[3..] : i.Path;
+            if (i.Kind == EntryKind.Folder)
+                list.Add(GameEntry(Path.GetDirectoryName(i.Path) ?? "", i.Path, i.MTicks) is { } game
+                    ? game with { Label = "[" + where + "]" }
+                    : new Entry(i.Name, i.Path, EntryKind.Folder, 0, i.MTicks, Label: "[" + where + "]"));
+            else
+                list.Add(new Entry(i.Name, i.Path, i.Kind, i.Size, i.MTicks, Label: where));
+        }
+        return list;
     }
 
     /// <summary>Called from the keyboard hook. Returns true when the key press was consumed.</summary>
@@ -86,7 +208,9 @@ public sealed class PanelWindow : Window
         _open = true;
         _openedAt = DateTime.UtcNow;
         _view.Message = null;
+        _confirmDelete = null;
         _prefix = "";
+        if (_searching) EndSearch(restore: true);
         Place();
         _slide.BeginAnimation(TranslateTransform.YProperty, null);
         _slide.Y = -Height;
@@ -95,7 +219,17 @@ public sealed class PanelWindow : Window
         Activate();
         Focus();
         Slide(-Height, 0, EasingMode.EaseOut, null);
-        RunBusy(_browser.Refresh);
+        if ((DateTime.UtcNow - _index.BuiltAt).TotalMinutes > 10) RebuildIndex();
+
+        RunBusy(() =>
+        {
+            _browser.Refresh();
+            // Sitting on an episode that has since been watched to the end: step to the next one.
+            if (_browser.Selected is { Kind: EntryKind.Video } sel
+                && _watch.Status(EpisodeParser.Of(sel)) == SeenStatus.Done
+                && _watch.PreferredIndex(_browser.Entries) is int next)
+                _browser.MoveTo(next);
+        });
     }
 
     void HidePanel()
@@ -134,42 +268,223 @@ public sealed class PanelWindow : Window
         {
             _busy = false;
         }
-        _view.InvalidateVisual();
+        AfterListing();
     }
+
+    /// <summary>Header, footer and background probing for whatever the list shows now.</summary>
+    void AfterListing()
+    {
+        _view.Header = _searching ? "SEARCH: " + _query + "_" : null;
+        _view.Hint = _searching
+            ? "type to search   ENTER open   BKSP erase   ESC back"
+            : "ENTER open  BKSP back  / search  SPACE seen  TAB sort  DEL delete  ESC close";
+
+        string? path = _browser.CurrentPath;
+        var drives = Browser.IsVirtual(path) || path is null ? _cfg.Roots : new List<string> { path };
+        string free = string.Join("  ", drives.Select(FileOps.FreeSpace).Where(f => f.Length > 0).Distinct());
+        _view.Status = (_browser.SortNewest ? "NEWEST FIRST  " : "") + free;
+        _view.InvalidateVisual();
+
+        // Probe this folder's videos, starting at the selection.
+        var entries = _browser.Entries;
+        int from = Math.Clamp(_browser.SelectedIndex, 0, Math.Max(0, entries.Count - 1));
+        _prober.Request(entries.Skip(from).Concat(entries.Take(from)));
+    }
+
+    // ---- search ----
+
+    void BeginSearch()
+    {
+        _searching = true;
+        _query = "";
+        _beforeSearchPath = _browser.CurrentPath;
+        _beforeSearchName = _browser.Selected?.Name;
+        _browser.Open(SearchPath);
+        AfterListing();
+    }
+
+    void EndSearch(bool restore)
+    {
+        _searching = false;
+        _query = "";
+        if (!restore) return;
+        string? path = _beforeSearchPath, name = _beforeSearchName;
+        RunBusy(() =>
+        {
+            if (path is null) _browser.Open(SearchPath); // then Up() lands on the root list
+            if (path is null) _browser.Up();
+            else _browser.Open(path, name);
+        });
+    }
+
+    void Requery()
+    {
+        _browser.Open(SearchPath);
+        _browser.MoveTo(1);
+        AfterListing();
+    }
+
+    // ---- launching ----
 
     void Activate(bool launch)
     {
         var sel = _browser.Selected;
         if (sel is null) return;
-        if (sel.Kind is EntryKind.Parent or EntryKind.Folder)
+
+        switch (sel.Kind)
         {
-            RunBusy(() => _browser.Activate());
-            return;
+            case EntryKind.Parent:
+                GoUp();
+                return;
+            case EntryKind.Folder:
+                if (_searching) EndSearch(restore: false);
+                RunBusy(() => _browser.Activate());
+                return;
+            case EntryKind.Game when !launch:
+                if (_searching) EndSearch(restore: false);
+                RunBusy(() => _browser.Open(sel.FullPath));
+                return;
         }
         if (!launch) return;
 
+        if (Launch(sel)) HidePanel();
+    }
+
+    void GoUp()
+    {
+        if (_searching) EndSearch(restore: true);
+        else RunBusy(_browser.Up);
+    }
+
+    /// <summary>Starts a file, game or Steam link. False (with a footer message) when that fails.</summary>
+    bool Launch(Entry e)
+    {
+        string target = e.Target ?? e.FullPath;
         try
         {
-            Process.Start(new ProcessStartInfo(sel.FullPath)
-            {
-                UseShellExecute = true,
-                WorkingDirectory = Path.GetDirectoryName(sel.FullPath) ?? "",
-            })?.Dispose();
-            HidePanel();
+            var psi = new ProcessStartInfo(target) { UseShellExecute = true };
+            if (!target.Contains("://")) psi.WorkingDirectory = Path.GetDirectoryName(target) ?? "";
+            Process.Start(psi)?.Dispose();
         }
         catch (Exception ex)
         {
             _view.Message = "CANNOT OPEN: " + ex.Message;
             _view.InvalidateVisual();
+            return false;
         }
+
+        if (e.Kind == EntryKind.Video)
+        {
+            if (_cfg.PlayerFullscreen) _ = Native.PotPlayerFullscreenAsync();
+            _watch.Mark(EpisodeParser.Of(e), e.Name, Path.GetDirectoryName(e.FullPath));
+            _playing = e;
+            _playStart = DateTime.UtcNow;
+            _lastPos = _lastTotal = 0;
+            _playTimer.Start();
+        }
+        _recent.Add(e);
+        return true;
     }
+
+    /// <summary>
+    /// Once a second while a launched video is open in PotPlayer: record how far it has played,
+    /// and when it reaches the end start the next episode.
+    /// </summary>
+    void TrackPlayback()
+    {
+        var e = _playing;
+        if (e is null) { _playTimer.Stop(); return; }
+
+        bool starting = (DateTime.UtcNow - _playStart).TotalSeconds < 15;
+        IntPtr player = Native.FindPotPlayer();
+        if (player == IntPtr.Zero || !Native.WindowTitle(player).StartsWith(e.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            // Not open yet, closed, or playing something else by now.
+            if (!starting) StopTracking();
+            return;
+        }
+
+        int? total = Native.PotQuery(player, Native.PotTotalMs);
+        int? pos = Native.PotQuery(player, Native.PotPositionMs);
+        int? status = Native.PotQuery(player, Native.PotStatus);
+        if (total is null or <= 0 || pos is null) return;
+
+        double t = total.Value / 1000.0, p = pos.Value / 1000.0;
+        var id = EpisodeParser.Of(e);
+        // The end: it was within the last seconds and then stopped, or wrapped round (repeat mode).
+        bool ended = _lastTotal > 0 && _lastPos >= _lastTotal - 4 && (status != Native.PotPlaying || p < _lastPos - 10);
+        if (!ended)
+        {
+            if (_watch.Progress(id, p, t)) _view.InvalidateVisual();
+            _lastPos = p;
+            _lastTotal = t;
+            return;
+        }
+
+        _watch.Progress(id, t, t);
+        string? next = _cfg.AutoNext && id.Episode > 0 && _watch.Get(id.Series) is { } mark ? _shelf.NextFor(id.Series, mark) : null;
+        StopTracking();
+        if (next is not null && new FileInfo(next) is { Exists: true } f)
+            Launch(new Entry(f.Name, f.FullName, EntryKind.Video, f.Length, f.LastWriteTimeUtc.Ticks));
+    }
+
+    void StopTracking()
+    {
+        _playTimer.Stop();
+        _playing = null;
+        _watch.Save();
+        _view.InvalidateVisual();
+    }
+
+    // ---- delete ----
+
+    static bool Deletable(Entry e, string? listedIn) =>
+        listedIn is not null && e.Kind is not (EntryKind.Parent or EntryKind.Steam) && !Browser.IsVirtual(e.FullPath);
+
+    void AskDelete()
+    {
+        var sel = _browser.Selected;
+        if (sel is null || !Deletable(sel, _browser.CurrentPath)) return;
+        _confirmDelete = sel;
+        _view.Message = $"MOVE TO RECYCLE BIN: {sel.Name} ?   Y = yes, any other key = no";
+        _view.InvalidateVisual();
+    }
+
+    void Delete(Entry e)
+    {
+        int at = _browser.SelectedIndex;
+        RunBusy(() =>
+        {
+            FileOps.Recycle(e.FullPath);
+            _browser.Refresh();
+            _browser.MoveTo(at);
+        });
+    }
+
+    // ---- keys ----
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         base.OnPreviewKeyDown(e);
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
 
-        if (key == Key.Escape) { HidePanel(); e.Handled = true; return; }
+        if (_confirmDelete is { } doomed)
+        {
+            _confirmDelete = null;
+            _view.Message = null;
+            if (key == Key.Y) Delete(doomed);
+            else _view.InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+
+        if (key == Key.Escape)
+        {
+            if (_searching) EndSearch(restore: true);
+            else HidePanel();
+            e.Handled = true;
+            return;
+        }
         if (key == Key.Q && Keyboard.Modifiers == ModifierKeys.Control)
         {
             Application.Current.Shutdown();
@@ -190,14 +505,27 @@ public sealed class PanelWindow : Window
             case Key.End: _browser.MoveTo(int.MaxValue); break;
             case Key.Enter: Activate(launch: true); break;
             case Key.Right: Activate(launch: false); break;
+            case Key.Delete: AskDelete(); break;
+            case Key.Back when _searching:
+                if (_query.Length == 0) EndSearch(restore: true);
+                else { _query = _query[..^1]; Requery(); }
+                break;
             case Key.Back:
-            case Key.Left: RunBusy(_browser.Up); break;
+            case Key.Left: GoUp(); break;
+            case Key.Tab when !_searching:
+                _browser.SortNewest = !_browser.SortNewest;
+                RunBusy(_browser.Refresh);
+                break;
+            case Key.Space when !_searching:
+                if (_browser.Selected is { Kind: EntryKind.Video } video)
+                    _watch.Toggle(video, _browser.Entries);
+                break;
             default: handled = false; break;
         }
         if (!handled) return;
 
         _prefix = "";
-        if (_view.Message is not null && key is not Key.Enter) _view.Message = null;
+        if (_view.Message is not null && key is not (Key.Enter or Key.Delete)) _view.Message = null;
         e.Handled = true;
         _view.InvalidateVisual();
     }
@@ -206,6 +534,19 @@ public sealed class PanelWindow : Window
     {
         base.OnPreviewTextInput(e);
         if (_busy || string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0])) return;
+        e.Handled = true;
+
+        if (_searching)
+        {
+            _query += e.Text;
+            Requery();
+            return;
+        }
+        if (e.Text == "/")
+        {
+            BeginSearch();
+            return;
+        }
 
         var now = DateTime.UtcNow;
         if ((now - _prefixAt).TotalSeconds > 1) _prefix = "";
@@ -216,7 +557,6 @@ public sealed class PanelWindow : Window
             _prefix = e.Text;
             _browser.JumpTo(_prefix);
         }
-        e.Handled = true;
         _view.InvalidateVisual();
     }
 }
@@ -229,9 +569,19 @@ internal sealed class PanelView : FrameworkElement
     readonly Typeface _typeface;
     readonly Brush _barBack, _barText, _selBack, _selText, _folder, _video, _exe, _file, _error;
     int _top;
+    IReadOnlyList<Entry>? _shown;
 
-    public PanelView(Config cfg, Browser browser)
+    readonly MediaCache _cache;
+    readonly WatchState _watch;
+    readonly Shelf _shelf;
+    readonly Brush _seen;
+
+    public PanelView(Config cfg, Browser browser, MediaCache cache, WatchState watch, Shelf shelf)
     {
+        _cache = cache;
+        _watch = watch;
+        _shelf = shelf;
+        _seen = Brush(cfg.SeenColor);
         _cfg = cfg;
         _browser = browser;
         _typeface = new Typeface(new FontFamily(cfg.Font), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
@@ -248,6 +598,15 @@ internal sealed class PanelView : FrameworkElement
     }
 
     public string? Message { get; set; }
+
+    /// <summary>Replaces the path in the top bar (search prompt).</summary>
+    public string? Header { get; set; }
+
+    /// <summary>Key help on the left of the bottom bar.</summary>
+    public string Hint { get; set; } = "";
+
+    /// <summary>Sort mode and free disk space on the right of the bottom bar.</summary>
+    public string Status { get; set; } = "";
     public int VisibleRows { get; private set; } = 1;
 
     public static double RowHeight(Config cfg) => Math.Ceiling(cfg.FontSize * 1.35);
@@ -264,6 +623,91 @@ internal sealed class PanelView : FrameworkElement
     FormattedText Text(string s, Brush brush, double size) =>
         new(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, _typeface, size, brush,
             VisualTreeHelper.GetDpi(this).PixelsPerDip);
+
+    /// <summary>
+    /// BBS-style logo on a black box. Every character gets one fixed cell; block characters are
+    /// painted as cells filling the full bar height (font glyphs for them are a different height
+    /// than the letters), plain letters are white, everything else (Greek, digits, symbols) yellow. Returns the box width.
+    /// </summary>
+    double DrawLogo(DrawingContext dc, double rowH)
+    {
+        string s = _cfg.Logo;
+        double cell = Math.Ceiling(Text("M", Brushes.White, _cfg.FontSize).WidthIncludingTrailingWhitespace);
+        double width = cell * s.Length;
+        dc.DrawRectangle(Brushes.Black, null, new Rect(0, 0, width, rowH));
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            double x = i * cell;
+            switch (c)
+            {
+                case '\u2591': dc.DrawRectangle(Shade1, null, new Rect(x, 0, cell, rowH)); break;
+                case '\u2592': dc.DrawRectangle(Shade2, null, new Rect(x, 0, cell, rowH)); break;
+                case '\u2593': dc.DrawRectangle(Shade3, null, new Rect(x, 0, cell, rowH)); break;
+                case '\u2588': dc.DrawRectangle(LogoBlock, null, new Rect(x, 0, cell, rowH)); break;
+                case '\u258C': dc.DrawRectangle(LogoBlock, null, new Rect(x, 0, cell / 2, rowH)); break;
+                case '\u2590': dc.DrawRectangle(LogoBlock, null, new Rect(x + cell / 2, 0, cell / 2, rowH)); break;
+                case ' ': break;
+                default:
+                    var ft = Text(c.ToString(), char.IsAsciiLetter(c) ? Brushes.White : LogoLeet, _cfg.FontSize);
+                    dc.DrawText(ft, new Point(x + (cell - ft.WidthIncludingTrailingWhitespace) / 2, (rowH - ft.Height) / 2));
+                    break;
+            }
+        }
+        return width;
+    }
+
+    static readonly Brush LogoBlock = Brush("#55FFFF"), LogoLeet = Brush("#FFFF55");
+    static readonly Brush Shade1 = Dither(1), Shade2 = Dither(2), Shade3 = Dither(3);
+
+    /// <summary>Tiled 2x2 dither with the given number of lit pixels, like the DOS shade characters.</summary>
+    static Brush Dither(int lit)
+    {
+        (int X, int Y)[] order = { (0, 0), (1, 1), (1, 0), (0, 1) };
+        var group = new DrawingGroup();
+        group.Children.Add(new GeometryDrawing(Brushes.Black, null, new RectangleGeometry(new Rect(0, 0, 2, 2))));
+        for (int i = 0; i < lit; i++)
+            group.Children.Add(new GeometryDrawing(LogoBlock, null, new RectangleGeometry(new Rect(order[i].X, order[i].Y, 1, 1))));
+        RenderOptions.SetEdgeMode(group, EdgeMode.Aliased);
+        var brush = new DrawingBrush(group)
+        {
+            TileMode = TileMode.Tile,
+            Viewport = new Rect(0, 0, 4, 4),
+            ViewportUnits = BrushMappingMode.Absolute,
+        };
+        brush.Freeze();
+        return brush;
+    }
+
+    /// <summary>
+    /// Right-hand column. Videos: subtitle languages, picture, runtime (or position / runtime for
+    /// the one being watched) and size. Folders: watched / total. Games: the program they start.
+    /// </summary>
+    string RightColumn(Entry e, SeenStatus seen)
+    {
+        if (e.Detail is not null) return e.Detail;
+        if (e.Kind == EntryKind.Folder)
+        {
+            if (Browser.IsVirtual(e.FullPath)) return "";
+            var (done, total) = _shelf.Progress(e.FullPath);
+            return done > 0 ? $"{done}/{total}" : "";
+        }
+        if (e.Kind is EntryKind.Parent or EntryKind.Game or EntryKind.Steam) return "";
+
+        string size = SizeText.Format(e.Size).PadLeft(6);
+        if (e.Kind != EntryKind.Video) return size;
+
+        _cache.TryGet(e, out var info);
+        IEnumerable<string> langs = e.Subs ?? (IEnumerable<string>)Array.Empty<string>();
+        if (info is not null) langs = langs.Concat(info.Subs);
+        string tag = SubLang.Tag(langs);
+
+        string runtime = info is { Seconds: > 0 } ? Runtime.Format(info.Seconds) : "";
+        if (seen == SeenStatus.Current && _watch.Get(EpisodeParser.Of(e).Series) is { Position: > 30 } mark)
+            runtime = Runtime.Format(mark.Position) + " / " + (runtime.Length > 0 ? runtime : Runtime.Format(mark.Duration));
+
+        return (tag.Length > 0 ? tag + " " : "") + (info?.Video ?? "").PadRight(11) + runtime.PadLeft(10) + " " + size;
+    }
 
     /// <summary>Draws the whole string on one line, scaling the font down if it is wider than the space.</summary>
     void DrawFitted(DrawingContext dc, string s, Brush brush, double x, double y, double avail, double rowH, double scale = 1)
@@ -283,11 +727,14 @@ internal sealed class PanelView : FrameworkElement
         double pad = _cfg.FontSize * 0.6;
         double avail = w - 2 * pad;
         double gap = _cfg.FontSize;
+        double rowX = pad + _cfg.FontSize * 0.85; // list rows leave a one-character gutter for the seen mark
+        double rowAvail = w - rowX - pad;
 
         var entries = _browser.Entries;
         int sel = Math.Clamp(_browser.SelectedIndex, 0, Math.Max(0, entries.Count - 1));
         int rows = Math.Max(1, (int)Math.Round(h / rowH) - 2);
         VisibleRows = rows;
+        if (!ReferenceEquals(entries, _shown)) { _shown = entries; _top = 0; } // a new list starts at its top
         if (sel < _top) _top = sel;
         if (sel >= _top + rows) _top = sel - rows + 1;
         _top = Math.Clamp(_top, 0, Math.Max(0, entries.Count - rows));
@@ -296,7 +743,14 @@ internal sealed class PanelView : FrameworkElement
         dc.DrawRectangle(_barBack, null, new Rect(0, 0, w, rowH));
         var counter = Text(entries.Count == 0 ? "0/0" : $"{sel + 1}/{entries.Count}", _barText, _cfg.FontSize);
         dc.DrawText(counter, new Point(w - pad - counter.Width, (rowH - counter.Height) / 2));
-        DrawFitted(dc, _browser.Title, _barText, pad, 0, avail - counter.Width - gap, rowH);
+        double x = pad;
+        if (_cfg.Logo.Length > 0)
+        {
+            double lw = DrawLogo(dc, rowH);
+            x = lw + pad;
+        }
+        if (Header is not null || _browser.CurrentPath is not null)
+            DrawFitted(dc, Header ?? _browser.Title, _barText, x, 0, w - pad - counter.Width - gap - x, rowH);
 
         // Rows.
         for (int i = 0; i < rows && _top + i < entries.Count; i++)
@@ -306,22 +760,31 @@ internal sealed class PanelView : FrameworkElement
             double y = (i + 1) * rowH;
             if (selected) dc.DrawRectangle(_selBack, null, new Rect(0, y, w, rowH));
 
+            var seen = e.Kind == EntryKind.Video ? _watch.Status(EpisodeParser.Of(e)) : SeenStatus.None;
+
             Brush brush = selected ? _selText : e.Kind switch
             {
                 EntryKind.Parent or EntryKind.Folder => _folder,
-                EntryKind.Video => _video,
-                EntryKind.Exe => _exe,
+                EntryKind.Video => WatchState.Watched(seen) ? _seen : _video,
+                EntryKind.Exe or EntryKind.Game or EntryKind.Steam => _exe,
                 _ => _file,
             };
 
-            string name = e.Kind == EntryKind.Folder ? "[" + e.Name + "]" : e.Name;
-            bool hasSize = e.Kind is not (EntryKind.Parent or EntryKind.Folder);
-            var sizeText = hasSize ? Text(SizeText.Format(e.Size), brush, _cfg.FontSize) : null;
+            string name = e.Label ?? (e.Kind is EntryKind.Folder or EntryKind.Game ? "[" + e.Name + "]" : e.Name);
+            string right = RightColumn(e, seen);
+            var sizeText = right.Length > 0 ? Text(right, brush, _cfg.FontSize) : null;
 
             double nameW = Text(name, brush, _cfg.FontSize).WidthIncludingTrailingWhitespace;
-            var (scale, showSize) = NameFitter.Fit(nameW, sizeText?.Width ?? 0, avail, gap);
+            var (scale, showSize) = NameFitter.Fit(nameW, sizeText?.Width ?? 0, rowAvail, gap);
 
-            DrawFitted(dc, name, brush, pad, y, avail, rowH, scale);
+            // Gutter mark: arrow on the episode being watched, tick on the watched ones.
+            if (seen != SeenStatus.None)
+            {
+                var mark = Text(seen == SeenStatus.Current ? "\u25BA" : "\u221A",
+                    selected ? _selText : seen == SeenStatus.Before ? _seen : _folder, _cfg.FontSize);
+                dc.DrawText(mark, new Point(pad, y + (rowH - mark.Height) / 2));
+            }
+            DrawFitted(dc, name, brush, rowX, y, rowAvail, rowH, scale);
             if (showSize && sizeText is not null)
                 dc.DrawText(sizeText, new Point(w - pad - sizeText.Width, y + (rowH - sizeText.Height) / 2));
         }
@@ -333,6 +796,10 @@ internal sealed class PanelView : FrameworkElement
         if (problem is not null)
             DrawFitted(dc, problem.ReplaceLineEndings(" "), _error, pad, fy, avail, rowH);
         else
-            DrawFitted(dc, "ENTER open   BKSP back   A-Z jump   ESC close", _barText, pad, fy, avail, rowH);
+        {
+            var status = Text(Status, _barText, _cfg.FontSize);
+            dc.DrawText(status, new Point(w - pad - status.Width, fy + (rowH - status.Height) / 2));
+            DrawFitted(dc, Hint, _barText, pad, fy, avail - status.Width - gap, rowH);
+        }
     }
 }

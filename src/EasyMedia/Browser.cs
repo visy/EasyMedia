@@ -2,9 +2,17 @@ using System.IO;
 
 namespace EasyMedia;
 
-public enum EntryKind { Parent, Folder, Video, Exe, File }
+/// <summary>Game = a folder that launches its one obvious exe; Steam = an installed Steam game.</summary>
+public enum EntryKind { Parent, Folder, Video, Exe, File, Game, Steam }
 
-public sealed record Entry(string Name, string FullPath, EntryKind Kind, long Size);
+/// <param name="MTicks">Last write time, part of the media cache key.</param>
+/// <param name="Subs">Languages of separate subtitle files found for a video.</param>
+/// <param name="Label">Text shown instead of the name.</param>
+/// <param name="Target">What to launch when it is not FullPath itself (a game folder's exe, a steam:// link).</param>
+/// <param name="Detail">Text for the right-hand column instead of the usual one.</param>
+public sealed record Entry(string Name, string FullPath, EntryKind Kind, long Size,
+    long MTicks = 0, IReadOnlyList<string>? Subs = null,
+    string? Label = null, string? Target = null, string? Detail = null);
 
 /// <summary>Navigation state: a virtual root list of configured folders, then the real file system below.</summary>
 public sealed class Browser
@@ -34,10 +42,35 @@ public sealed class Browser
     public int SelectedIndex { get; private set; }
     public string? Error { get; private set; }
 
+    /// <summary>Asked for the row to select when a folder is opened fresh; null keeps the default.</summary>
+    public Func<IReadOnlyList<Entry>, int?>? Preferred { get; set; }
+
+    /// <summary>Lists a virtual location; its path starts with ':' (":steam", ":recent", ":search").</summary>
+    public Func<string, List<Entry>>? VirtualLister { get; set; }
+
+    /// <summary>Extra rows for the root list: Top goes above the configured folders, Bottom below.</summary>
+    public Func<(List<Entry> Top, List<Entry> Bottom)>? RootExtras { get; set; }
+
+    /// <summary>Given (listed folder, subfolder), returns a Game entry when the subfolder is a launchable game.</summary>
+    public Func<string, string, long, Entry?>? GameFolder { get; set; }
+
+    /// <summary>True for folders where only subfolders and programs are listed (game folders).</summary>
+    public Func<string, bool>? ProgramsOnly { get; set; }
+
+    /// <summary>Newest first instead of by name.</summary>
+    public bool SortNewest { get; set; }
+
+    public static bool IsVirtual(string? path) => path is not null && path.StartsWith(':');
+
     public Entry? Selected =>
         SelectedIndex >= 0 && SelectedIndex < Entries.Count ? Entries[SelectedIndex] : null;
 
-    public string Title => CurrentPath is null ? "EASYMEDIA" : CurrentPath + "\\";
+    public string Title => CurrentPath is null ? "EASYMEDIA"
+        : IsVirtual(CurrentPath) ? CurrentPath[1..].ToUpperInvariant()
+        : CurrentPath + "\\";
+
+    /// <summary>Goes straight to a folder or virtual location.</summary>
+    public void Open(string path, string? selectName = null) => Load(IsVirtual(path) ? path : Trim(path), selectName);
 
     public static EntryKind KindOf(string fileName)
     {
@@ -71,6 +104,11 @@ public sealed class Browser
     {
         if (CurrentPath is null) return;
         var here = CurrentPath;
+        if (IsVirtual(here))
+        {
+            Load(null, here[1..].ToUpperInvariant());
+            return;
+        }
         if (_roots.Contains(here, StringComparer.OrdinalIgnoreCase))
         {
             Load(null, RootName(here));
@@ -104,8 +142,23 @@ public sealed class Browser
 
         if (path is null)
         {
+            var extras = RootExtras?.Invoke();
+            if (extras is { } x) list.AddRange(x.Top);
             foreach (var r in _roots)
                 list.Add(new Entry(RootName(r), r, EntryKind.Folder, 0));
+            if (extras is { } y) list.AddRange(y.Bottom);
+        }
+        else if (IsVirtual(path))
+        {
+            list.Add(new Entry("..", path, EntryKind.Parent, 0));
+            try
+            {
+                if (VirtualLister is not null) list.AddRange(VirtualLister(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                error = ex.Message;
+            }
         }
         else
         {
@@ -114,17 +167,46 @@ public sealed class Browser
             {
                 var dirs = new List<Entry>();
                 var files = new List<Entry>();
-                foreach (var info in new DirectoryInfo(path + "\\").EnumerateFileSystemInfos())
+                var infos = new DirectoryInfo(path + "\\").EnumerateFileSystemInfos()
+                    .Where(i => (i.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0).ToList();
+                if (ProgramsOnly?.Invoke(path) == true)
+                    infos = infos.Where(i => i is DirectoryInfo || KindOf(i.Name) == EntryKind.Exe).ToList();
+                var names = infos.OfType<FileInfo>().Select(f => f.Name).ToList();
+                bool oneVideo = names.Count(n => KindOf(n) == EntryKind.Video) == 1;
+                var subsDir = infos.OfType<DirectoryInfo>().FirstOrDefault(d => Sidecars.IsSubsFolder(d.Name));
+                var subsNames = FileNames(subsDir?.FullName);
+
+                foreach (var info in infos)
                 {
-                    if ((info.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
                     if (info is DirectoryInfo)
-                        dirs.Add(new Entry(info.Name, info.FullName, EntryKind.Folder, 0));
+                    {
+                        long changed = info.LastWriteTimeUtc.Ticks;
+                        dirs.Add(GameFolder?.Invoke(path, info.FullName, changed)
+                                 ?? new Entry(info.Name, info.FullName, EntryKind.Folder, 0, changed));
+                    }
                     else if (info is FileInfo f)
-                        files.Add(new Entry(f.Name, f.FullName, KindOf(f.Name), f.Length));
+                    {
+                        var kind = KindOf(f.Name);
+                        IReadOnlyList<string>? subs = null;
+                        if (kind == EntryKind.Video)
+                        {
+                            var langs = Sidecars.Langs(f.Name, names, subsNames, oneVideo);
+                            if (subsDir is not null)
+                            {
+                                // Season packs keep each episode's subtitles in Subs\<episode name>\.
+                                var own = FileNames(Path.Combine(subsDir.FullName, Path.GetFileNameWithoutExtension(f.Name)));
+                                langs.UnionWith(Sidecars.Langs(f.Name, Array.Empty<string>(), own, true));
+                            }
+                            subs = langs.ToList();
+                        }
+                        files.Add(new Entry(f.Name, f.FullName, kind, f.Length, f.LastWriteTimeUtc.Ticks, subs));
+                    }
                 }
-                Comparison<Entry> byName = (a, b) => NaturalComparer.Instance.Compare(a.Name, b.Name);
-                dirs.Sort(byName);
-                files.Sort(byName);
+                Comparison<Entry> order = SortNewest
+                    ? (a, b) => b.MTicks.CompareTo(a.MTicks)
+                    : (a, b) => NaturalComparer.Instance.Compare(a.Name, b.Name);
+                dirs.Sort(order);
+                files.Sort(order);
                 list.AddRange(dirs);
                 list.AddRange(files);
             }
@@ -137,12 +219,29 @@ public sealed class Browser
         int index = selectName is null
             ? -1
             : list.FindIndex(e => e.Kind != EntryKind.Parent && string.Equals(e.Name, selectName, StringComparison.OrdinalIgnoreCase));
+        if (index < 0 && selectName is null && Preferred?.Invoke(list) is int wanted && wanted >= 0 && wanted < list.Count)
+            index = wanted;
         if (index < 0) index = path is not null && list.Count > 1 ? 1 : 0;
 
         CurrentPath = path;
         Error = error;
         Entries = list;
         SelectedIndex = index;
+    }
+
+    static List<string> FileNames(string? dir)
+    {
+        if (dir is null) return new();
+        try
+        {
+            return Directory.Exists(dir)
+                ? Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f)!).ToList()
+                : new();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new();
+        }
     }
 
     static string Trim(string path)

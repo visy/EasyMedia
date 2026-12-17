@@ -11,11 +11,41 @@ public sealed class Config
     /// <summary>Fullscreen apps that do not block the hotkey. The default handler for video files is added automatically.</summary>
     public List<string> PlayerExes { get; set; } = new() { "wmplayer.exe", "Microsoft.Media.Player.exe", "Video.UI.exe" };
 
+    /// <summary>Switch PotPlayer to fullscreen after a video is launched.</summary>
+    public bool PlayerFullscreen { get; set; } = true;
+
+    /// <summary>Play the next episode when PotPlayer reaches the end of one.</summary>
+    public bool AutoNext { get; set; } = true;
+
+    /// <summary>Keep these PotPlayer preferences set: no on-screen messages, one window, no folder playlist.</summary>
+    public bool PotPlayerHideMessages { get; set; } = true;
+    public bool PotPlayerSingleInstance { get; set; } = true;
+    public bool PotPlayerSingleFile { get; set; } = true;
+
+    /// <summary>Roots whose subfolders are games: a folder with one obvious exe launches it on Enter.</summary>
+    public List<string> GameRoots { get; set; } = new() { @"E:\games" };
+
+    /// <summary>How many folder levels below a game root are indexed for search (0 = all).</summary>
+    public int GameIndexDepth { get; set; } = 3;
+
+    /// <summary>Steam libraries besides the ones Steam itself knows about.</summary>
+    /// <summary>Also list the libraries Steam itself has registered.</summary>
+    public bool SteamAutoDetect { get; set; } = true;
+
+    public List<string> SteamLibraries { get; set; } = new() { @"E:\SteamLibrary" };
+
+    /// <summary>musqld program serving the search index and probe cache; a bare name is looked up next to easymedia.exe.</summary>
+    public string Musqld { get; set; } = "musqld.exe";
+
     public bool Autostart { get; set; } = true;
     public int ScanCode { get; set; } = 0x29;
     public string Font { get; set; } = "Consolas";
     public double FontSize { get; set; } = 28;
     public double HeightFraction { get; set; } = 1.0 / 3;
+    /// <summary>Single-line logo at the left of the top bar. Empty hides it.</summary>
+    public string Logo { get; set; } = "\u2591\u2592\u2593\u2588\u258C \u039E\u039BSY\u00B7M\u039EDI\u039B \u2590\u2588\u2593\u2592\u2591";
+    /// <summary>ffprobe used to read video runtime and subtitle tracks: a name looked up on PATH, or a full path.</summary>
+    public string Ffprobe { get; set; } = "ffprobe";
     public int SlideMs { get; set; } = 260;
 
     public string Background { get; set; } = "#0000A8";
@@ -27,6 +57,8 @@ public sealed class Config
     public string VideoColor { get; set; } = "#55FF55";
     public string ExeColor { get; set; } = "#FF55FF";
     public string FileColor { get; set; } = "#C0C0C0";
+    /// <summary>Episodes before the last one watched.</summary>
+    public string SeenColor { get; set; } = "#00A800";
     public string ErrorColor { get; set; } = "#A80000";
 
     public static string Dir => AppContext.BaseDirectory;
@@ -85,6 +117,29 @@ public static class Autostart
             key.SetValue(ValueName, "\"" + exe + "\"");
         }
         catch (Exception ex)
+        {
+            Log.Write(ex);
+        }
+    }
+}
+
+public static class PotPlayerTweaks
+{
+    /// <summary>Writes the configured PotPlayer preferences; PotPlayer reads them when it starts.</summary>
+    public static void Apply(Config cfg)
+    {
+        try
+        {
+            foreach (var product in new[] { "PotPlayerMini64", "PotPlayer64", "PotPlayerMini", "PotPlayer" })
+            {
+                using var key = Registry.CurrentUser.OpenSubKey($@"Software\DAUM\{product}\Settings", writable: true);
+                if (key is null) continue;
+                if (cfg.PotPlayerHideMessages) key.SetValue("MessageVisible", 0, RegistryValueKind.DWord);
+                if (cfg.PotPlayerSingleInstance) key.SetValue("AllowMultiple", 0, RegistryValueKind.DWord);
+                if (cfg.PotPlayerSingleFile) key.SetValue("OpenWithSameName", 0, RegistryValueKind.DWord);
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or System.IO.IOException)
         {
             Log.Write(ex);
         }

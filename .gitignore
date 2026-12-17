@@ -4,3 +4,6 @@ dist/
 *.log
 .vs/
 *.user
+tools/
+*.musq
+*.musq.*

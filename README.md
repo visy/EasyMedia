@@ -5,9 +5,18 @@ and a retro, keyboard-only file browser slides down from the top of the screen.
 Enter on a video or game exe launches it with its Windows default association and
 closes the panel.
 
+Demo: [docs/demo.mp4](docs/demo.mp4)
+
 - Hotkey is ignored while a fullscreen app or game is in front, except the video player.
 - Full filenames always on one line; over-long rows shrink their font to fit.
 - Hidden background process, starts at logon, no tray icon.
+- Videos show subtitle languages (embedded and separate files), resolution/codec and
+  runtime, read with `ffprobe` and cached per file contents.
+- Remembers the last episode per series (scene names, `1x02`, `S01E02`, plain numbers),
+  playback position and finished state (PotPlayer); resume and next-episode rows on top.
+- Game folders start their main exe directly; Steam libraries are listed under `STEAM`.
+- `/` searches the whole library; `RECENT` lists what was launched last.
+- PotPlayer starts fullscreen, single instance, single file, without the start OSD.
 
 ## Keys
 
@@ -19,7 +28,24 @@ closes the panel.
 | Right | open folder |
 | Backspace / Left | parent folder |
 | letters / digits | jump to item by prefix |
+| `/` | search everything |
+| Space | toggle seen |
+| Tab | sort by name / newest |
+| Del, then Y | move to recycle bin |
 | Ctrl+Q | quit |
+
+## Index and cache
+
+All roots in `easymedia.json` are scanned in the background at startup and whenever the
+panel opens; game roots (`GameRoots`) keep only folders, programs and videos. Every video
+gets a content fingerprint (length plus samples from start, middle and end) and is probed
+up front. A file whose contents change gets a new fingerprint and is probed again;
+fingerprints are re-read at startup and every few hours.
+
+With [musql](https://github.com/samyfodil/musql)'s `musqld.exe` next to `easymedia.exe`
+the index and probe cache live in `easymedia.musq` (served on a random loopback port with
+a one-off token, Hrana/Turso protocol) and searches run in the database. Without it the
+app keeps the index in memory and the cache in `easymedia-cache.json`.
 
 ## Build
 

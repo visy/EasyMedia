@@ -18,6 +18,7 @@ internal static class Program
 
         var cfg = Config.Load();
         Autostart.Set(cfg.Autostart);
+        PotPlayerTweaks.Apply(cfg);
 
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.DispatcherUnhandledException += (_, e) =>
@@ -29,6 +30,7 @@ internal static class Program
         var panel = new PanelWindow(cfg, new Browser(cfg.Roots));
         using var hotkey = new Hotkey(cfg.ScanCode, panel.OnHotkey);
         app.Run();
+        panel.Shutdown();
         return 0;
     }
 }

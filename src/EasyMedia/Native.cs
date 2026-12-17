@@ -46,6 +46,27 @@ internal static class Native
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string? title);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
+
+    public const int PotTotalMs = 0x5002, PotPositionMs = 0x5004, PotStatus = 0x5006;
+    public const int PotPlaying = 2;
+
+    public static string WindowTitle(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(512);
+        GetWindowText(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    /// <summary>Asks PotPlayer for a value through its message interface. Null when it does not answer.</summary>
+    public static int? PotQuery(IntPtr hwnd, int what) =>
+        SendMessageTimeout(hwnd, 0x400 /* WM_USER */, (IntPtr)what, IntPtr.Zero, 2 /* ABORTIFHUNG */, 300, out IntPtr r) != IntPtr.Zero
+            ? (int)r.ToInt64() : null;
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr lParam);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -86,19 +107,55 @@ internal static class Native
 
         bool shell = ShellClasses.Contains(cls.ToString()) || (exe is not null && ShellExes.Contains(exe));
 
-        bool covers = false;
-        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-        if (GetWindowRect(hwnd, out RECT r) && GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref mi))
-        {
-            var m = mi.rcMonitor;
-            covers = r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom;
-            // A maximized, captioned window over an auto-hidden taskbar is not fullscreen.
-            long style = GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
-            if (covers && IsZoomed(hwnd) && (style & WS_CAPTION) == WS_CAPTION) covers = false;
-        }
+        bool covers = CoversMonitor(hwnd);
 
         bool d3d = SHQueryUserNotificationState(out int state) == 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN;
         return new ForegroundInfo(false, shell, covers, d3d, exe);
+    }
+
+    static bool CoversMonitor(IntPtr hwnd)
+    {
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (!GetWindowRect(hwnd, out RECT r) || !GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref mi)) return false;
+        var m = mi.rcMonitor;
+        bool covers = r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom;
+        // A maximized, captioned window over an auto-hidden taskbar is not fullscreen.
+        long style = GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
+        return covers && !(IsZoomed(hwnd) && (style & WS_CAPTION) == WS_CAPTION);
+    }
+
+    public static IntPtr FindPotPlayer()
+    {
+        foreach (var cls in new[] { "PotPlayer64", "PotPlayer" })
+        {
+            IntPtr h = FindWindow(cls, null);
+            if (h != IntPtr.Zero && IsWindowVisible(h)) return h;
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// Waits for a PotPlayer window after a launch and switches it to fullscreen. PotPlayer has no
+    /// command-line switch for this; Enter is its fullscreen toggle, so it is only sent while the
+    /// window is not fullscreen already.
+    /// </summary>
+    public static async Task PotPlayerFullscreenAsync()
+    {
+        IntPtr hwnd = IntPtr.Zero;
+        for (int i = 0; i < 60 && hwnd == IntPtr.Zero; i++)
+        {
+            await Task.Delay(150);
+            hwnd = FindPotPlayer();
+        }
+        if (hwnd == IntPtr.Zero) return;
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            await Task.Delay(attempt == 0 ? 600 : 1200);
+            if (CoversMonitor(hwnd)) return;
+            PostMessage(hwnd, 0x100 /* WM_KEYDOWN */, (IntPtr)0x0D, (IntPtr)0x001C0001);
+            PostMessage(hwnd, 0x101 /* WM_KEYUP */, (IntPtr)0x0D, unchecked((IntPtr)(long)0xC01C0001));
+        }
     }
 
     static string? ExeName(uint pid)
