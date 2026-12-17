@@ -172,14 +172,12 @@ public sealed class PanelWindow : Window
         var list = new List<Entry>();
         foreach (var i in _index.Search(_query, 200))
         {
-            // Shown with its folder so equal names in different places can be told apart.
-            string where = i.Path.Length > 3 && i.Path[1] == ':' ? i.Path[3..] : i.Path;
+            // Rows look as they do in their folder; the top bar names the highlighted one's folder.
             if (i.Kind == EntryKind.Folder)
-                list.Add(GameEntry(Path.GetDirectoryName(i.Path) ?? "", i.Path, i.MTicks) is { } game
-                    ? game with { Label = "[" + where + "]" }
-                    : new Entry(i.Name, i.Path, EntryKind.Folder, 0, i.MTicks, Label: "[" + where + "]"));
+                list.Add(GameEntry(Path.GetDirectoryName(i.Path) ?? "", i.Path, i.MTicks)
+                    ?? new Entry(i.Name, i.Path, EntryKind.Folder, 0, i.MTicks));
             else
-                list.Add(new Entry(i.Name, i.Path, i.Kind, i.Size, i.MTicks, Label: where));
+                list.Add(new Entry(i.Name, i.Path, i.Kind, i.Size, i.MTicks));
         }
         return list;
     }
@@ -288,7 +286,7 @@ public sealed class PanelWindow : Window
         bool setup = _browser.CurrentPath == Setup.Path;
         string choose = _picking == true ? "CHOOSE GAMES FOLDER" : "CHOOSE MEDIA FOLDER";
         _view.Header = _capturing ? $"PRESS THE KEY OR KEY COMBO THAT SHOULD OPEN EASYMEDIA   (ESC keeps {_cfg.Hotkey.Name()})"
-            : _searching ? "SEARCH: " + _query + "_"
+            : _searching ? SearchHeader()
             : _picking is not null ? choose + (_browser.CurrentPath == PickPath ? "" : ": " + _browser.CurrentPath!.TrimEnd('\\') + "\\")
             : setup ? "SETUP - folders shown on the top list (F1 opens this any time)"
             : null;
@@ -333,6 +331,15 @@ public sealed class PanelWindow : Window
             if (path is null) _browser.Up();
             else _browser.Open(path, name);
         });
+    }
+
+    /// <summary>The query, then the folder the highlighted match is in.</summary>
+    string SearchHeader()
+    {
+        string head = "SEARCH: " + _query + "_";
+        return _browser.Selected is { Kind: not EntryKind.Parent } sel && Path.GetDirectoryName(sel.FullPath) is { } dir
+            ? head + "    " + dir.TrimEnd('\\') + "\\"
+            : head;
     }
 
     void Requery()
@@ -683,6 +690,7 @@ public sealed class PanelWindow : Window
         if (!handled) return;
 
         _prefix = "";
+        if (_searching) _view.Header = SearchHeader();
         if (_view.Message is not null && key is not (Key.Enter or Key.Delete)) _view.Message = null;
         e.Handled = true;
         _view.InvalidateVisual();
