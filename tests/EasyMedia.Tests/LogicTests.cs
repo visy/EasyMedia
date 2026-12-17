@@ -839,3 +839,85 @@ public sealed class FingerprintTests : IDisposable
         Assert.Contains("notes.txt", b.Entries.Select(e => e.Name));
     }
 }
+
+public class SetupTests
+{
+    [Fact]
+    public void Adding_removing_and_listing_folders()
+    {
+        var cfg = new Config();
+        Assert.Empty(cfg.Roots);
+        Assert.True(cfg.ShowSteam);
+
+        Assert.True(Setup.Add(cfg, @"D:\films\", games: false));
+        Assert.False(Setup.Add(cfg, @"d:\FILMS", games: false));      // already there
+        Assert.True(Setup.Add(cfg, @"D:\games", games: true));
+        Assert.True(Setup.Add(cfg, @"X:\", games: false));            // a whole drive keeps its backslash
+        Assert.Equal(new[] { @"D:\films", @"D:\games", @"X:\" }, cfg.Roots);
+        Assert.Equal(new[] { @"D:\games" }, cfg.GameRoots);
+
+        var labels = Setup.Rows(cfg, "F8").Select(r => r.Label).ToList();
+        Assert.Equal(new[]
+        {
+            "OPEN KEY  F8", @"MEDIA  D:\films", @"MEDIA  X:\", "+ add media folder",
+            @"GAMES  D:\games", "+ add games folder", "[x] show Steam games", "DONE",
+        }, labels);
+        Assert.Equal(Setup.Rows(cfg, "F8").Count, Setup.Rows(cfg, "F8").Select(r => r.Name).Distinct().Count());
+
+        Assert.True(Setup.Add(cfg, @"D:\films", games: true));        // media folder becomes a games folder
+        Assert.Equal(2, cfg.GameRoots.Count);
+        Assert.Equal(3, cfg.Roots.Count);
+
+        Assert.True(Setup.RemoveRoot(cfg, @"d:\games\"));
+        Assert.False(Setup.RemoveRoot(cfg, @"D:\games"));
+        Assert.Equal(new[] { @"D:\films", @"X:\" }, cfg.Roots);
+        Assert.Equal(new[] { @"D:\films" }, cfg.GameRoots);
+
+        cfg.ShowSteam = false;
+        Assert.Contains("[ ] show Steam games", Setup.Rows(cfg, "F8").Select(r => r.Label));
+    }
+
+    [Fact]
+    public void Top_list_follows_changed_roots()
+    {
+        var b = new Browser(Array.Empty<string>());
+        Assert.Empty(b.Entries);
+        b.SetRoots(new[] { @"D:\films" });
+        b.Refresh();
+        Assert.Equal(new[] { "films" }, b.Entries.Select(e => e.Name));
+    }
+}
+
+public class KeyComboTests
+{
+    [Fact]
+    public void Matches_only_the_exact_key_and_modifiers()
+    {
+        var plain = new KeyCombo(0x29);
+        Assert.True(plain.Matches(0x29, false, 0));
+        Assert.False(plain.Matches(0x29, false, KeyCombo.ShiftBit));
+        Assert.False(plain.Matches(0x29, true, 0));
+        Assert.False(plain.Matches(0x02, false, 0));
+
+        var combo = new KeyCombo(0x32, Ctrl: true, Alt: true);
+        Assert.True(combo.Matches(0x32, false, KeyCombo.CtrlBit | KeyCombo.AltBit));
+        Assert.False(combo.Matches(0x32, false, KeyCombo.CtrlBit));
+        Assert.False(combo.Matches(0x32, false, KeyCombo.CtrlBit | KeyCombo.AltBit | KeyCombo.WinBit));
+    }
+
+    [Fact]
+    public void Round_trips_through_settings_and_names_itself()
+    {
+        var cfg = new Config();
+        Assert.Equal(new KeyCombo(0x29), cfg.Hotkey);
+
+        cfg.Hotkey = new KeyCombo(0x47, Extended: true, Ctrl: true, Shift: true, Win: true);
+        Assert.Equal(0x47, cfg.ScanCode);
+        Assert.True(cfg.HotkeyExtended);
+        Assert.Equal(KeyCombo.CtrlBit | KeyCombo.ShiftBit | KeyCombo.WinBit, cfg.HotkeyModifiers);
+        Assert.Equal(cfg.Hotkey, KeyCombo.From(0x47, true, 13));
+
+        Assert.Equal("Ctrl+Shift+Win+HOME", cfg.Hotkey.Name((_, _) => "HOME"));
+        Assert.Equal("Alt+key 0x7F", new KeyCombo(0x7F, Alt: true).Name((_, _) => null));
+    }
+}

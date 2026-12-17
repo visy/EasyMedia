@@ -6,7 +6,8 @@ namespace EasyMedia;
 
 public sealed class Config
 {
-    public List<string> Roots { get; set; } = new() { @"E:\media", @"E:\shared", @"E:\games" };
+    /// <summary>Every folder on the top list: media folders and game folders.</summary>
+    public List<string> Roots { get; set; } = new();
 
     /// <summary>Fullscreen apps that do not block the hotkey. The default handler for video files is added automatically.</summary>
     public List<string> PlayerExes { get; set; } = new() { "wmplayer.exe", "Microsoft.Media.Player.exe", "Video.UI.exe" };
@@ -23,7 +24,7 @@ public sealed class Config
     public bool PotPlayerSingleFile { get; set; } = true;
 
     /// <summary>Roots whose subfolders are games: a folder with one obvious exe launches it on Enter.</summary>
-    public List<string> GameRoots { get; set; } = new() { @"E:\games" };
+    public List<string> GameRoots { get; set; } = new();
 
     /// <summary>How many folder levels below a game root are indexed for search (0 = all).</summary>
     public int GameIndexDepth { get; set; } = 3;
@@ -32,13 +33,27 @@ public sealed class Config
     /// <summary>Also list the libraries Steam itself has registered.</summary>
     public bool SteamAutoDetect { get; set; } = true;
 
-    public List<string> SteamLibraries { get; set; } = new() { @"E:\SteamLibrary" };
+    public List<string> SteamLibraries { get; set; } = new();
+
+    /// <summary>List installed Steam games under STEAM on the top list.</summary>
+    public bool ShowSteam { get; set; } = true;
 
     /// <summary>musqld program serving the search index and probe cache; a bare name is looked up next to easymedia.exe.</summary>
     public string Musqld { get; set; } = "musqld.exe";
 
     public bool Autostart { get; set; } = true;
+    /// <summary>Key that opens the panel: hardware scan code (0x29 is the key left of 1), whether it is an
+    /// extended key, and modifiers that must be held (1 Ctrl, 2 Alt, 4 Shift, 8 Win, added together).</summary>
     public int ScanCode { get; set; } = 0x29;
+    public bool HotkeyExtended { get; set; }
+    public int HotkeyModifiers { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public KeyCombo Hotkey
+    {
+        get => KeyCombo.From(ScanCode, HotkeyExtended, HotkeyModifiers);
+        set => (ScanCode, HotkeyExtended, HotkeyModifiers) = (value.ScanCode, value.Extended, value.Modifiers);
+    }
     public string Font { get; set; } = "Consolas";
     public double FontSize { get; set; } = 28;
     public double HeightFraction { get; set; } = 1.0 / 3;
@@ -60,6 +75,10 @@ public sealed class Config
     /// <summary>Episodes before the last one watched.</summary>
     public string SeenColor { get; set; } = "#00A800";
     public string ErrorColor { get; set; } = "#A80000";
+
+    /// <summary>True when no settings file existed at startup: the setup screen is shown.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool FirstRun { get; private set; }
 
     public static string Dir => AppContext.BaseDirectory;
     static string FilePath => Path.Combine(Dir, "easymedia.json");
@@ -85,10 +104,75 @@ public sealed class Config
             return new Config();
         }
 
-        var cfg = new Config();
-        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(cfg, Options)); }
-        catch (Exception ex) { Log.Write(ex); }
+        var cfg = new Config { FirstRun = true };
+        cfg.Save();
         return cfg;
+    }
+
+    public void Save()
+    {
+        try
+        {
+            File.WriteAllText(FilePath + ".tmp", JsonSerializer.Serialize(this, Options));
+            File.Move(FilePath + ".tmp", FilePath, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Write(ex);
+        }
+    }
+}
+
+/// <summary>The setup screen: its rows and the changes it makes to the settings.</summary>
+public static class Setup
+{
+    public const string Path = ":setup";
+    public const string Prefix = ":set:";
+    public const string AddMedia = Prefix + "addmedia";
+    public const string AddGames = Prefix + "addgames";
+    public const string Steam = Prefix + "steam";
+    public const string Done = Prefix + "done";
+    public const string Key = Prefix + "key";
+    public const string Remove = Prefix + "rm:";
+
+    static string Trim(string p) => p.Length > 3 ? p.TrimEnd('\\') : p;
+
+    static bool Same(string a, string b) => Trim(a).Equals(Trim(b), StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsGame(Config cfg, string root) => cfg.GameRoots.Any(g => Same(g, root));
+
+    public static List<Entry> Rows(Config cfg, string keyName)
+    {
+        var rows = new List<Entry>();
+        rows.Add(new Entry("key", Key, EntryKind.File, 0, Label: "OPEN KEY  " + keyName, Detail: "ENTER changes"));
+        foreach (var r in cfg.Roots.Where(r => !IsGame(cfg, r)))
+            rows.Add(new Entry("media " + r, Remove + r, EntryKind.File, 0, Label: "MEDIA  " + r, Detail: "DEL removes"));
+        rows.Add(new Entry("+ media", AddMedia, EntryKind.Folder, 0, Label: "+ add media folder", Detail: ""));
+        foreach (var r in cfg.Roots.Where(r => IsGame(cfg, r)))
+            rows.Add(new Entry("games " + r, Remove + r, EntryKind.Exe, 0, Label: "GAMES  " + r, Detail: "DEL removes"));
+        rows.Add(new Entry("+ games", AddGames, EntryKind.Folder, 0, Label: "+ add games folder", Detail: ""));
+        rows.Add(new Entry("steam", Steam, EntryKind.File, 0,
+            Label: (cfg.ShowSteam ? "[x]" : "[ ]") + " show Steam games", Detail: "ENTER toggles"));
+        rows.Add(new Entry("done", Done, EntryKind.Folder, 0, Label: "DONE", Detail: ""));
+        return rows;
+    }
+
+    /// <summary>Adds a folder as a media or games folder; one already listed changes its kind. False when nothing changed.</summary>
+    public static bool Add(Config cfg, string path, bool games)
+    {
+        path = Trim(path);
+        bool listed = cfg.Roots.Any(r => Same(r, path));
+        if (listed && IsGame(cfg, path) == games) return false;
+        if (!listed) cfg.Roots.Add(path);
+        cfg.GameRoots.RemoveAll(g => Same(g, path));
+        if (games) cfg.GameRoots.Add(path);
+        return true;
+    }
+
+    public static bool RemoveRoot(Config cfg, string path)
+    {
+        cfg.GameRoots.RemoveAll(g => Same(g, path));
+        return cfg.Roots.RemoveAll(r => Same(r, path)) > 0;
     }
 }
 

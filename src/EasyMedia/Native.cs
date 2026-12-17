@@ -33,6 +33,15 @@ internal static class Native
     [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hhk, int code, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetKeyNameTextW(int lParam, System.Text.StringBuilder text, int size);
+
+    /// <summary>What the current keyboard layout calls a physical key, e.g. "§" or "F8".</summary>
+    public static string? KeyName(int scanCode, bool extended)
+    {
+        var sb = new System.Text.StringBuilder(64);
+        int n = GetKeyNameTextW((scanCode << 16) | (extended ? 1 << 24 : 0), sb, sb.Capacity);
+        return n > 0 ? sb.ToString().ToUpperInvariant() : null;
+    }
 
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);

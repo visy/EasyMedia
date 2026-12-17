@@ -28,7 +28,10 @@ public sealed class Browser
         ".exe", ".bat", ".cmd", ".lnk", ".url", ".msi",
     };
 
-    readonly IReadOnlyList<string> _roots;
+    IReadOnlyList<string> _roots;
+
+    /// <summary>Replaces the folders on the top list; the caller refreshes.</summary>
+    public void SetRoots(IEnumerable<string> roots) => _roots = roots.Select(Trim).ToList();
 
     public Browser(IEnumerable<string> roots)
     {

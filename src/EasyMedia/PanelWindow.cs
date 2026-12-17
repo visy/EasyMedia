@@ -80,11 +80,13 @@ public sealed class PanelWindow : Window
         browser.GameFolder = GameEntry;
         browser.ProgramsOnly = IsGameRoot;
         _cache.HashOf = _index.HashOf;
-        browser.RootExtras = () => (_shelf.ContinueRows(), new List<Entry>
+        browser.RootExtras = () =>
         {
-            new("STEAM", ":steam", EntryKind.Folder, 0),
-            new("RECENT", ":recent", EntryKind.Folder, 0),
-        });
+            var bottom = new List<Entry>();
+            if (_cfg.ShowSteam) bottom.Add(new("STEAM", ":steam", EntryKind.Folder, 0));
+            bottom.Add(new("RECENT", ":recent", EntryKind.Folder, 0));
+            return (_shelf.ContinueRows(), bottom);
+        };
 
         // The window itself stays put and is transparent; only its content slides. Moving the
         // content is composited on the render thread, moving the window each frame is not.
@@ -158,6 +160,9 @@ public sealed class PanelWindow : Window
     {
         ":steam" => SteamLibrary.Games(_cfg.SteamLibraries, _cfg.SteamAutoDetect),
         ":recent" => _recent.Entries(),
+        Setup.Path => Setup.Rows(_cfg, _cfg.Hotkey.Name()),
+        PickPath => DriveInfo.GetDrives().Where(d => d.IsReady)
+            .Select(d => new Entry(d.Name.TrimEnd('\\'), d.Name, EntryKind.Folder, 0, Label: "[" + d.Name + "]")).ToList(),
         SearchPath => SearchResults(),
         _ => new(),
     };
@@ -211,6 +216,11 @@ public sealed class PanelWindow : Window
         _confirmDelete = null;
         _prefix = "";
         if (_searching) EndSearch(restore: true);
+        if (_picking is not null)
+        {
+            _picking = null;
+            _browser.Open(Setup.Path);
+        }
         Place();
         _slide.BeginAnimation(TranslateTransform.YProperty, null);
         _slide.Y = -Height;
@@ -236,6 +246,7 @@ public sealed class PanelWindow : Window
     {
         if (!_open) return;
         _open = false;
+        EndCapture();
         Slide(_slide.Y, -Height, EasingMode.EaseIn, () => { if (!_open) Hide(); });
     }
 
@@ -274,10 +285,17 @@ public sealed class PanelWindow : Window
     /// <summary>Header, footer and background probing for whatever the list shows now.</summary>
     void AfterListing()
     {
-        _view.Header = _searching ? "SEARCH: " + _query + "_" : null;
-        _view.Hint = _searching
-            ? "type to search   ENTER open   BKSP erase   ESC back"
-            : "ENTER open  BKSP back  / search  SPACE seen  TAB sort  DEL delete  ESC close";
+        bool setup = _browser.CurrentPath == Setup.Path;
+        string choose = _picking == true ? "CHOOSE GAMES FOLDER" : "CHOOSE MEDIA FOLDER";
+        _view.Header = _capturing ? $"PRESS THE KEY OR KEY COMBO THAT SHOULD OPEN EASYMEDIA   (ESC keeps {_cfg.Hotkey.Name()})"
+            : _searching ? "SEARCH: " + _query + "_"
+            : _picking is not null ? choose + (_browser.CurrentPath == PickPath ? "" : ": " + _browser.CurrentPath!.TrimEnd('\\') + "\\")
+            : setup ? "SETUP - folders shown on the top list (F1 opens this any time)"
+            : null;
+        _view.Hint = _searching ? "type to search   ENTER open   BKSP erase   ESC back"
+            : _picking is not null ? "ENTER open   SPACE choose highlighted folder   BKSP back   ESC cancel"
+            : setup ? "ENTER select   DEL remove folder   BKSP back   ESC close"
+            : "ENTER open  BKSP back  / search  SPACE seen  TAB sort  DEL delete  F1 setup  ESC close";
 
         string? path = _browser.CurrentPath;
         var drives = Browser.IsVirtual(path) || path is null ? _cfg.Roots : new List<string> { path };
@@ -324,12 +342,144 @@ public sealed class PanelWindow : Window
         AfterListing();
     }
 
+    // ---- setup ----
+
+    const string PickPath = ":pick";
+
+    // Choosing a folder to add: false = media, true = games, null = not choosing.
+    bool? _picking;
+
+    /// <summary>The keyboard hook; set once it exists.</summary>
+    internal Hotkey? Hotkey { get; set; }
+
+    // Waiting for the key combination that should open the panel.
+    bool _capturing;
+
+    /// <summary>Opens the panel on the setup screen and asks for the key; used on the first run.</summary>
+    public void ShowSetup() => Dispatcher.BeginInvoke(() =>
+    {
+        _browser.Open(Setup.Path);
+        ShowPanel();
+        BeginCapture();
+    });
+
+    void BeginCapture()
+    {
+        if (Hotkey is null) return;
+        _capturing = true;
+        Hotkey.Capture(combo => Dispatcher.BeginInvoke(() =>
+        {
+            _capturing = false;
+            if (combo is not null)
+            {
+                _cfg.Hotkey = combo;
+                _cfg.Save();
+                Hotkey.Combo = combo;
+            }
+            if (_browser.CurrentPath == Setup.Path) _browser.Refresh();
+            AfterListing();
+        }));
+        AfterListing();
+    }
+
+    void EndCapture()
+    {
+        if (!_capturing) return;
+        _capturing = false;
+        Hotkey?.Capture(null);
+    }
+
+    void OpenSetup(string? select = null)
+    {
+        if (_searching) EndSearch(restore: false);
+        _picking = null;
+        _browser.Open(Setup.Path, select);
+        AfterListing();
+    }
+
+    void SetupAction(Entry row)
+    {
+        switch (row.FullPath)
+        {
+            case Setup.AddMedia:
+            case Setup.AddGames:
+                _picking = row.FullPath == Setup.AddGames;
+                _browser.Open(PickPath);
+                _browser.MoveTo(1);
+                AfterListing();
+                break;
+            case Setup.Key:
+                BeginCapture();
+                break;
+            case Setup.Steam:
+                _cfg.ShowSteam = !_cfg.ShowSteam;
+                _cfg.Save();
+                _browser.Refresh();
+                AfterListing();
+                break;
+            case Setup.Done:
+                RunBusy(_browser.Up);
+                break;
+        }
+    }
+
+    void RemoveRoot(Entry row)
+    {
+        if (!row.FullPath.StartsWith(Setup.Remove, StringComparison.Ordinal)) return;
+        int at = _browser.SelectedIndex;
+        if (Setup.RemoveRoot(_cfg, row.FullPath[Setup.Remove.Length..])) FoldersChanged();
+        _browser.Refresh();
+        _browser.MoveTo(at);
+        AfterListing();
+    }
+
+    void ChoosePicked()
+    {
+        if (_picking is not { } games || _browser.CurrentPath == null) return;
+        if (_browser.Selected is not { Kind: EntryKind.Folder or EntryKind.Game } folder) return;
+        if (Setup.Add(_cfg, folder.FullPath, games)) FoldersChanged();
+        OpenSetup((games ? "games " : "media ") + (folder.FullPath.Length > 3 ? folder.FullPath.TrimEnd('\\') : folder.FullPath));
+    }
+
+    void PickUp()
+    {
+        string here = _browser.CurrentPath ?? PickPath;
+        if (here == PickPath)
+        {
+            OpenSetup(_picking == true ? "+ games" : "+ media");
+            return;
+        }
+        string? parent = here.Length <= 3 ? null : Path.GetDirectoryName(here);
+        RunBusy(() =>
+        {
+            if (parent is null) _browser.Open(PickPath, here.TrimEnd('\\'));
+            else _browser.Open(parent, Path.GetFileName(here));
+        });
+    }
+
+    void FoldersChanged()
+    {
+        _cfg.Save();
+        _browser.SetRoots(_cfg.Roots);
+        RebuildIndex();
+    }
+
     // ---- launching ----
 
     void Activate(bool launch)
     {
         var sel = _browser.Selected;
         if (sel is null) return;
+        if (sel.FullPath.StartsWith(Setup.Prefix, StringComparison.Ordinal))
+        {
+            SetupAction(sel);
+            return;
+        }
+        if (_picking is not null)
+        {
+            launch = false;
+            if (sel.Kind is not (EntryKind.Parent or EntryKind.Folder or EntryKind.Game)) return;
+        }
 
         switch (sel.Kind)
         {
@@ -353,6 +503,7 @@ public sealed class PanelWindow : Window
     void GoUp()
     {
         if (_searching) EndSearch(restore: true);
+        else if (_picking is not null) PickUp();
         else RunBusy(_browser.Up);
     }
 
@@ -481,6 +632,7 @@ public sealed class PanelWindow : Window
         if (key == Key.Escape)
         {
             if (_searching) EndSearch(restore: true);
+            else if (_picking is not null) OpenSetup(_picking == true ? "+ games" : "+ media");
             else HidePanel();
             e.Handled = true;
             return;
@@ -491,7 +643,7 @@ public sealed class PanelWindow : Window
             e.Handled = true;
             return;
         }
-        if (_busy) { e.Handled = true; return; }
+        if (_busy || _capturing) { e.Handled = true; return; }
 
         int page = _view.VisibleRows;
         bool handled = true;
@@ -505,6 +657,12 @@ public sealed class PanelWindow : Window
             case Key.End: _browser.MoveTo(int.MaxValue); break;
             case Key.Enter: Activate(launch: true); break;
             case Key.Right: Activate(launch: false); break;
+            case Key.F1: OpenSetup(); break;
+            case Key.Delete when _picking is not null: break;
+            case Key.Delete when _browser.CurrentPath == Setup.Path:
+                if (_browser.Selected is { } row) RemoveRoot(row);
+                break;
+            case Key.Space when _picking is not null: ChoosePicked(); break;
             case Key.Delete: AskDelete(); break;
             case Key.Back when _searching:
                 if (_query.Length == 0) EndSearch(restore: true);
@@ -542,7 +700,7 @@ public sealed class PanelWindow : Window
             Requery();
             return;
         }
-        if (e.Text == "/")
+        if (e.Text == "/" && _picking is null)
         {
             BeginSearch();
             return;

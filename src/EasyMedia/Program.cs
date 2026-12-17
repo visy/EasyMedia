@@ -28,7 +28,9 @@ internal static class Program
         };
 
         var panel = new PanelWindow(cfg, new Browser(cfg.Roots));
-        using var hotkey = new Hotkey(cfg.ScanCode, panel.OnHotkey);
+        using var hotkey = new Hotkey(cfg.Hotkey, panel.OnHotkey);
+        panel.Hotkey = hotkey;
+        if (cfg.FirstRun) panel.ShowSetup();
         app.Run();
         panel.Shutdown();
         return 0;

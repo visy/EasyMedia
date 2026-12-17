@@ -1,7 +1,8 @@
 # EasyMedia
 
-Quake-style drop-down file launcher for Windows. Press `§` (the key left of `1`)
-and a retro, keyboard-only file browser slides down from the top of the screen.
+Quake-style drop-down file launcher for Windows. Press the open key
+(by default the key left of `1`; any key or key combo can be chosen) and a retro,
+keyboard-only file browser slides down from the top of the screen.
 Enter on a video or game exe launches it with its Windows default association and
 closes the panel.
 
@@ -24,7 +25,8 @@ Full-quality video: [docs/demo.mp4](docs/demo.mp4)
 
 | Key | Action |
 |-----|--------|
-| `§` / Esc | close |
+| open key / Esc | close |
+| F1 | setup: open key, media folders, games folders, Steam on/off |
 | Up / Down, PgUp / PgDn, Home / End | move |
 | Enter | open folder or launch file |
 | Right | open folder |
@@ -35,6 +37,14 @@ Full-quality video: [docs/demo.mp4](docs/demo.mp4)
 | Tab | sort by name / newest |
 | Del, then Y | move to recycle bin |
 | Ctrl+Q | quit |
+
+## Setup
+
+The first start opens the setup screen and asks for the key or key combo that opens the
+panel (Esc keeps the default). There you add media folders and games folders by browsing
+to them (Space chooses the highlighted folder), remove them with Del, and switch the
+Steam list on or off. F1 opens the same screen any time. Everything is stored in
+`easymedia.json`.
 
 ## Index and cache
 
