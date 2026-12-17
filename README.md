@@ -5,7 +5,9 @@ and a retro, keyboard-only file browser slides down from the top of the screen.
 Enter on a video or game exe launches it with its Windows default association and
 closes the panel.
 
-Demo: [docs/demo.mp4](docs/demo.mp4)
+[![EasyMedia demo](docs/demo.gif)](docs/demo.mp4)
+
+Full-quality video: [docs/demo.mp4](docs/demo.mp4)
 
 - Hotkey is ignored while a fullscreen app or game is in front, except the video player.
 - Full filenames always on one line; over-long rows shrink their font to fit.
